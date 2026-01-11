@@ -1,0 +1,190 @@
+#include <SoftwareSerial.h>
+#include <TinyGPSPlus.h>
+
+/* ================= HARDWARE CONNECTIONS ================= */
+// GPS Module
+#define GPS_RX 2
+#define GPS_TX 3
+SoftwareSerial gpsSerial(GPS_RX, GPS_TX);
+const long GPS_BAUD_RATE = 9600;
+
+// GSM Module
+SoftwareSerial gsm(7, 8);
+const long GSM_BAUD_RATE = 9600;
+
+// Peripherals
+#define VIBRATION_PIN A0
+#define BUZZER_PIN 11
+
+const int SENSOR_THRESHOLD = 850;
+const int ACTIVATION_HITS = 50;
+
+/* ================= GPS ================= */
+TinyGPSPlus gps;
+
+/* ================= CONFIG ================= */
+const char* EMERGENCY_NUMBER = "7847014067";
+
+/* SAFE SMS CONTENT */
+const char* SMS_1 = "Accident detected. Please check immediately.";
+const char* SMS_2_PREFIX = "Location:";
+
+bool actionDone = false;
+int consecutiveHitCounter = 0;
+unsigned long lastLogTime = 0;
+
+/* ================= FUNCTION DECLARATIONS ================= */
+void processGPSData(unsigned long timeout = 0);
+void initializeGSM();
+void makeCall();
+void hangUpCall();
+void triggerBuzzer(int durationMs);
+String getMapsLink();
+void sendSMS(const char* number, const char* message);
+
+void setup() {
+  Serial.begin(9600);
+  gsm.begin(GSM_BAUD_RATE);
+  gpsSerial.begin(GPS_BAUD_RATE);
+
+  pinMode(VIBRATION_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  Serial.println("=== ACCIDENT ALERT SYSTEM (JIO SAFE) ===");
+
+  initializeGSM();
+  Serial.println("System Ready");
+}
+
+void loop() {
+  processGPSData();
+
+  int sensorValue = analogRead(VIBRATION_PIN);
+
+  if (!actionDone && millis() - lastLogTime > 500) {
+    Serial.print("Vibration: ");
+    Serial.print(sensorValue);
+    Serial.print(" | Hits: ");
+    Serial.print(consecutiveHitCounter);
+    Serial.print(" | GPS: ");
+    Serial.println(gps.location.isValid() ? "OK" : "NO FIX");
+    lastLogTime = millis();
+  }
+
+  if (sensorValue >= SENSOR_THRESHOLD) {
+    consecutiveHitCounter++;
+  } else {
+    if (!actionDone) consecutiveHitCounter = 0;
+  }
+
+  if (consecutiveHitCounter >= ACTIVATION_HITS && !actionDone) {
+    actionDone = true;
+
+    Serial.println("!!! ACCIDENT DETECTED !!!");
+
+    triggerBuzzer(1500);
+
+    /* ---- CALL FIRST (IMPORTANT) ---- */
+    makeCall();
+    delay(12000);
+    hangUpCall();
+
+    delay(20000);   // let network cool down
+
+    /* ---- SMS 1 : TEXT ONLY ---- */
+    sendSMS(EMERGENCY_NUMBER, SMS_1);
+
+    delay(25000);   // critical delay
+
+    /* ---- SMS 2 : LINK ONLY ---- */
+    String link = getMapsLink();
+    if (link.length() > 10) {
+      sendSMS(EMERGENCY_NUMBER, link.c_str());
+    }
+
+    Serial.println("Emergency flow completed");
+  }
+
+  if (actionDone && sensorValue < 500) {
+    actionDone = false;
+    consecutiveHitCounter = 0;
+    Serial.println("System reset");
+  }
+}
+
+/* ================= GPS ================= */
+
+void processGPSData(unsigned long timeout) {
+  unsigned long start = millis();
+  while (millis() - start < timeout || timeout == 0) {
+    while (gpsSerial.available()) {
+      gps.encode(gpsSerial.read());
+    }
+    if (timeout == 0) break;
+  }
+}
+
+String getMapsLink() {
+  processGPSData(1500);
+
+  if (gps.location.isValid() && gps.location.age() < 5000) {
+    double lat = gps.location.lat();
+    double lng = gps.location.lng();
+
+    Serial.print("GPS OK: ");
+    Serial.print(lat, 6);
+    Serial.print(", ");
+    Serial.println(lng, 6);
+
+    String link = "http://maps.google.com/maps?q=";
+    link += String(lat, 6);
+    link += ",";
+    link += String(lng, 6);
+    return link;
+  }
+
+  Serial.println("GPS NOT READY");
+  return "";
+}
+
+/* ================= GSM ================= */
+
+void initializeGSM() {
+  gsm.println("AT");
+  delay(1000);
+  gsm.println("AT+CMGF=1");
+  delay(1000);
+}
+
+void makeCall() {
+  gsm.print("ATD");
+  gsm.print(EMERGENCY_NUMBER);
+  gsm.println(";");
+  Serial.println("Calling...");
+}
+
+void hangUpCall() {
+  gsm.println("ATH");
+  Serial.println("Call ended");
+}
+
+void sendSMS(const char* number, const char* message) {
+  Serial.print("Sending SMS: ");
+  Serial.println(message);
+
+  gsm.print("AT+CMGS=\"");
+  gsm.print(number);
+  gsm.println("\"");
+  delay(1500);
+
+  gsm.print(message);
+  gsm.write(26);
+
+  delay(15000);
+}
+
+void triggerBuzzer(int durationMs) {
+  digitalWrite(BUZZER_PIN, HIGH);
+  delay(durationMs);
+  digitalWrite(BUZZER_PIN, LOW);
+}
